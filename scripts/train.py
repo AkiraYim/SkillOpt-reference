@@ -31,6 +31,22 @@ from skillopt.model.common import default_model_for_backend, normalize_backend_n
 _OPENAI_DEFAULT_MODEL_SENTINELS = {"gpt-5.4", "gpt-5.5"}
 
 
+def _load_local_dotenv() -> None:
+    """Load local .env for CLI use without printing any credential values."""
+    path = os.path.join(_PROJECT_ROOT, ".env")
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
 # ── Environment registry ────────────────────────────────────────────────────
 
 _ENV_REGISTRY: dict[str, type] = {}
@@ -91,6 +107,11 @@ def _register_builtins() -> None:
     try:
         from skillopt.envs.swebench.adapter import SWEBenchAdapter
         _ENV_REGISTRY["swebench"] = SWEBenchAdapter
+    except ImportError:
+        pass
+    try:
+        from skillopt.envs.ticket_routing.adapter import TicketRoutingAdapter
+        _ENV_REGISTRY["ticket_routing"] = TicketRoutingAdapter
     except ImportError:
         pass
 
@@ -412,6 +433,17 @@ def load_config(args: argparse.Namespace) -> dict:
         if flat.get(new_key) in (None, "") and flat.get(old_key) not in (None, ""):
             flat[new_key] = flat[old_key]
 
+    # Local .env is the supported place for OpenAI-compatible credentials.
+    # Keep them out of YAML and never print their values.
+    for config_key, env_key in (
+        ("azure_openai_endpoint", "AZURE_OPENAI_ENDPOINT"),
+        ("azure_openai_api_key", "AZURE_OPENAI_API_KEY"),
+        ("azure_openai_api_version", "AZURE_OPENAI_API_VERSION"),
+        ("azure_openai_auth_mode", "AZURE_OPENAI_AUTH_MODE"),
+    ):
+        if flat.get(config_key) in (None, "") and os.environ.get(env_key):
+            flat[config_key] = os.environ[env_key]
+
     explicit_backend = getattr(args, "backend", None)
     if explicit_backend is None:
         for option in args.cfg_options or []:
@@ -510,6 +542,7 @@ def load_config(args: argparse.Namespace) -> dict:
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    _load_local_dotenv()
     args = parse_args()
     cfg = load_config(args)
 

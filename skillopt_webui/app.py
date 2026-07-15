@@ -21,6 +21,7 @@ import yaml
 
 from skillopt.config import flatten_config
 from skillopt.config import load_config as load_merged_config
+from skillopt.envs.ticket_routing.report import read_artifacts
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -60,7 +61,7 @@ def _can_connect_to_url(url: str, timeout: float = 0.5) -> bool:
 
 
 def _load_env_file(path: Path, env: dict[str, str]) -> None:
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line.startswith("export "):
             line = line[len("export "):].strip()
@@ -186,6 +187,7 @@ class TrainingManager:
         self.epoch = 0
         self.total_epochs = 0
         self.running = False
+        self.log_path: Path | None = None
 
     def start(self, config_path: str, overrides: dict) -> str:
         with self._lock:
@@ -226,6 +228,11 @@ class TrainingManager:
         with self._lock:
             self.process = proc
             self.log_lines = [f"$ {' '.join(cmd)}\n"]
+            out_root = overrides.get("env.out_root")
+            self.log_path = (PROJECT_ROOT / str(out_root) / "training.log") if out_root else None
+            if self.log_path:
+                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                self.log_path.write_text(self.log_lines[0], encoding="utf-8")
             self.stage = "Starting"
             self.step = 0
             self.total_steps = 0
@@ -242,6 +249,9 @@ class TrainingManager:
         for line in self.process.stdout:
             with self._lock:
                 self.log_lines.append(line)
+                if self.log_path:
+                    with self.log_path.open("a", encoding="utf-8") as handle:
+                        handle.write(line)
                 self._parse_stage(line)
                 if len(self.log_lines) > 5000:
                     self.log_lines = self.log_lines[-4000:]
@@ -430,6 +440,105 @@ class TrainingManager:
 
 
 manager = TrainingManager()
+ticket_manager = TrainingManager()
+TICKET_CONFIG = "configs/ticket_routing/default.yaml"
+TICKET_RUNS = PROJECT_ROOT / "outputs" / "ticket_routing_runs"
+_ticket_run_dir: Path | None = None
+
+
+def _discover_ticket_run() -> Path | None:
+    """Find the newest completed or in-progress ticket-routing run."""
+    candidates = [PROJECT_ROOT / "outputs" / "ticket_routing_demo"]
+    if TICKET_RUNS.is_dir():
+        candidates.extend(path for path in TICKET_RUNS.iterdir() if path.is_dir())
+    existing = [path for path in candidates if (path / "history.json").is_file()]
+    if not existing:
+        return None
+    return max(existing, key=lambda path: (path / "history.json").stat().st_mtime)
+
+
+def _ticket_artifact_rows(run_dir: Path | None) -> tuple[list[list], list[list], list[str]]:
+    """Read only locally generated, secret-free training artifacts."""
+    return read_artifacts(run_dir)
+
+
+def _ticket_version_content(version: str) -> tuple[str, str]:
+    if not _ticket_run_dir or not version:
+        return "", ""
+    path = _ticket_run_dir / "skills" / version
+    if not path.is_file():
+        return "", ""
+    summaries = []
+    for report in _ticket_run_dir.glob("steps/step_*/edit_apply_report.json"):
+        try:
+            payload = json.loads(report.read_text(encoding="utf-8"))
+            summaries.append(f"{report.parent.name}: {json.dumps(payload, ensure_ascii=False)}")
+        except (OSError, json.JSONDecodeError):
+            pass
+    try:
+        content = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        # Compatibility for runs generated on Windows before explicit UTF-8
+        # persistence was introduced.
+        content = path.read_text(encoding="gb18030")
+    return content, "\n".join(summaries) or "v0 为初始 Skill；该版本没有可用编辑摘要。"
+
+
+def _start_ticket_demo() -> str:
+    global _ticket_run_dir
+    stamp = __import__("datetime").datetime.now().strftime("%Y%m%d_%H%M%S")
+    _ticket_run_dir = TICKET_RUNS / stamp
+    return ticket_manager.start(TICKET_CONFIG, {"env.out_root": str(_ticket_run_dir)})
+
+
+def _run_ticket_preflight() -> str:
+    proc = subprocess.run(
+        [sys.executable, "scripts/preflight_ticket_routing.py"], cwd=PROJECT_ROOT,
+        env=build_training_env(), text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    return proc.stdout.strip() or f"预检结束（exit={proc.returncode}）"
+
+
+def _refresh_ticket_demo():
+    global _ticket_run_dir
+    if _ticket_run_dir is None:
+        _ticket_run_dir = _discover_ticket_run()
+    scores, failures, versions = _ticket_artifact_rows(_ticket_run_dir)
+    status = ticket_manager.get_status()
+    return (
+        f"状态：{status['stage']}；输出目录：{_ticket_run_dir or '尚未启动'}",
+        ticket_manager.get_colored_logs_html(), scores, failures,
+        gr.update(choices=versions, value=versions[-1] if versions else None),
+    )
+
+
+def _try_ticket(ticket: str, version: str) -> str:
+    if not ticket.strip() or not _ticket_run_dir or not version:
+        return "请先完成一轮运行并选择一个 Skill 版本。"
+    versions = sorted((_ticket_run_dir / "skills").glob("skill_v*.md"))
+    baseline = versions[0] if versions else None
+    selected = _ticket_run_dir / "skills" / version
+    outputs = {}
+    seen_paths = set()
+    for label, skill in (("v0", baseline), (version.removesuffix(".md"), selected)):
+        if skill is None or not skill.is_file() or str(skill.resolve()) in seen_paths:
+            continue
+        seen_paths.add(str(skill.resolve()))
+        proc = None
+        for _attempt in range(2):
+            proc = subprocess.run(
+                [sys.executable, "scripts/try_ticket_routing.py", "--ticket", ticket, "--skill", str(skill)],
+                cwd=PROJECT_ROOT, env=build_training_env(), text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            if proc.returncode == 0:
+                break
+        assert proc is not None
+        if proc.returncode:
+            outputs[label] = f"调用失败（已重试一次，exit={proc.returncode}）。请稍后重试或执行连接预检。"
+        else:
+            outputs[label] = proc.stdout.strip() or "模型未返回可展示内容。"
+    return json.dumps(outputs, ensure_ascii=False, indent=2)
 
 
 # ─── Pipeline Stage HTML ────────────────────────────────────────────────────
@@ -635,6 +744,44 @@ def build_ui():
                     return rows
 
                 scan_btn.click(scan_outputs, output_dir, results_table)
+
+            with gr.Tab("工单路由实验"):
+                gr.Markdown(
+                    "## 独立真实 SkillOpt 工单路由 Demo\n"
+                    "模型：`deepseek-v4-flash`；数据：48 条内置模拟工单（训练 24 / 验证 12 / 测试 12）；"
+                    "参数：1 epoch、编辑上限 3、低并发、关闭 Slow Update 与 Meta Skill。"
+                )
+                with gr.Row():
+                    ticket_preflight = gr.Button("连接预检")
+                    ticket_run = gr.Button("运行一轮真实优化", variant="primary")
+                    ticket_refresh = gr.Button("刷新结果")
+                ticket_preflight_output = gr.Textbox(label="连接预检结果", interactive=False)
+                ticket_status = gr.Textbox(label="运行状态", interactive=False)
+                ticket_log = gr.HTML(label="实时日志")
+                ticket_scores = gr.Dataframe(
+                    headers=["Skill", "训练分数", "验证分数", "测试分数", "Gate 决策", "Gate 原因"],
+                    label="基线与候选版本评分", interactive=False,
+                )
+                ticket_failures = gr.Dataframe(
+                    headers=["工单", "Target 原始输出", "实际路由", "期望路由", "失败原因"],
+                    label="失败工单", interactive=False,
+                )
+                ticket_version = gr.Dropdown(label="Skill 版本")
+                ticket_skill = gr.Code(label="完整 Skill Markdown", language="markdown", interactive=False)
+                ticket_summary = gr.Textbox(label="编辑摘要", lines=6, interactive=False)
+                with gr.Row():
+                    ticket_input = gr.Textbox(label="输入一条模拟工单", lines=3)
+                    ticket_result = gr.Textbox(label="真实模型路由结果", lines=3, interactive=False)
+                ticket_try = gr.Button("按所选版本路由")
+
+                ticket_preflight.click(_run_ticket_preflight, outputs=ticket_preflight_output)
+                ticket_run.click(_start_ticket_demo, outputs=ticket_status)
+                ticket_refresh.click(
+                    _refresh_ticket_demo,
+                    outputs=[ticket_status, ticket_log, ticket_scores, ticket_failures, ticket_version],
+                )
+                ticket_version.change(_ticket_version_content, ticket_version, [ticket_skill, ticket_summary])
+                ticket_try.click(_try_ticket, [ticket_input, ticket_version], ticket_result)
 
     return app
 

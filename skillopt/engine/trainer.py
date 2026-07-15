@@ -326,24 +326,16 @@ def _build_longitudinal_pairs(
 
 # ── History / persistence helpers ─────────────────────────────────────────────
 
-_SECRET_KEYS = {
-    "azure_api_key",
-    "api_key",
-    "openai_api_key",
-}
-
-
-def _redact_value(val: str) -> str:
-    if len(val) <= 8:
-        return "*" * len(val)
-    return f"{val[:4]}...{val[-4:]}"
-
-
 def _redact_cfg(cfg: dict) -> dict:
+    """Return a serializable config that never persists credential values."""
     redacted = dict(cfg)
     for key in list(redacted):
-        if key.lower() in _SECRET_KEYS and redacted.get(key):
-            redacted[key] = _redact_value(str(redacted[key]))
+        normalized = key.lower()
+        if (
+            normalized.endswith(("api_key", "access_token", "secret_key", "password"))
+            or normalized in {"api_key", "token", "secret"}
+        ):
+            redacted[key] = "<redacted>" if redacted.get(key) else ""
     return redacted
 
 def _load_history(out_root: str) -> list[dict]:
@@ -356,20 +348,20 @@ def _load_history(out_root: str) -> list[dict]:
 
 def _save_history(out_root: str, history: list[dict]) -> None:
     path = os.path.join(out_root, "history.json")
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
 
 def _save_skill(out_root: str, step: int, content: str) -> None:
     skills_dir = os.path.join(out_root, "skills")
     os.makedirs(skills_dir, exist_ok=True)
-    with open(os.path.join(skills_dir, f"skill_v{step:04d}.md"), "w") as f:
+    with open(os.path.join(skills_dir, f"skill_v{step:04d}.md"), "w", encoding="utf-8") as f:
         f.write(content)
 
 
 def _load_skill(out_root: str, step: int) -> str:
     path = os.path.join(out_root, "skills", f"skill_v{step:04d}.md")
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return f.read()
 
 
@@ -768,7 +760,7 @@ class ReflACTTrainer:
         # ── Load initial skill ───────────────────────────────────────────
         skill_init_path = os.path.abspath(cfg["skill_init"])
         if os.path.exists(skill_init_path):
-            with open(skill_init_path) as f:
+            with open(skill_init_path, encoding="utf-8") as f:
                 skill_init = f.read()
             print(f"  [initial skill] {skill_init_path} ({len(skill_init)} chars)")
         else:
@@ -1371,7 +1363,7 @@ class ReflACTTrainer:
                         apply_report = []
                 else:
                     candidate_skill, apply_report = apply_patch_with_report(current_skill, ranked_patch)
-                with open(os.path.join(step_dir, "candidate_skill.md"), "w") as f:
+                with open(os.path.join(step_dir, "candidate_skill.md"), "w", encoding="utf-8") as f:
                     f.write(candidate_skill)
                 if apply_report:
                     with open(os.path.join(step_dir, "edit_apply_report.json"), "w") as f:
@@ -1610,7 +1602,7 @@ class ReflACTTrainer:
                 step_rec["wall_time_s"] = round(time.time() - step_t0, 1)
 
                 _save_skill(out_root, global_step, current_skill)
-                with open(os.path.join(out_root, "best_skill.md"), "w") as f:
+                with open(os.path.join(out_root, "best_skill.md"), "w", encoding="utf-8") as f:
                     f.write(best_skill)
                 history.append(step_rec)
                 _save_history(out_root, history)
@@ -1684,7 +1676,7 @@ class ReflACTTrainer:
                     current_skill = inject_empty_slow_update_field(current_skill)
                     current_origin = f"slow_update_placeholder_epoch_{epoch:02d}"
                     _save_skill(out_root, global_step, current_skill)
-                    with open(os.path.join(out_root, "best_skill.md"), "w") as f:
+                    with open(os.path.join(out_root, "best_skill.md"), "w", encoding="utf-8") as f:
                         f.write(best_skill)
                     with open(slow_done_path, "w") as f:
                         json.dump({"action": "inject_placeholder", "epoch": epoch}, f, indent=2)
@@ -1805,7 +1797,7 @@ class ReflACTTrainer:
                             current_skill, slow_result["slow_update_content"],
                         )
                         slow_candidate_hash = skill_hash(slow_candidate)
-                        with open(os.path.join(slow_dir, "candidate_skill.md"), "w") as f:
+                        with open(os.path.join(slow_dir, "candidate_skill.md"), "w", encoding="utf-8") as f:
                             f.write(slow_candidate)
                         slow_result["time_s"] = slow_time
                         slow_result["prev_hard"] = prev_hard
@@ -1945,7 +1937,7 @@ class ReflACTTrainer:
                     with open(slow_done_path, "w") as f:
                         json.dump(slow_result, f, indent=2, ensure_ascii=False)
                     _save_skill(out_root, global_step, current_skill)
-                    with open(os.path.join(out_root, "best_skill.md"), "w") as f:
+                    with open(os.path.join(out_root, "best_skill.md"), "w", encoding="utf-8") as f:
                         f.write(best_skill)
                     _persist_runtime_state(global_step)
 
@@ -2068,7 +2060,7 @@ class ReflACTTrainer:
                         json.dump(meta_skill_result, f, indent=2, ensure_ascii=False)
 
         # ── Save best skill ──────────────────────────────────────────────
-        with open(os.path.join(out_root, "best_skill.md"), "w") as f:
+        with open(os.path.join(out_root, "best_skill.md"), "w", encoding="utf-8") as f:
             f.write(best_skill)
         _persist_runtime_state(global_step)
         print(
@@ -2141,7 +2133,7 @@ class ReflACTTrainer:
                         best_score = final_gate_score
                         best_step = global_step
                         best_origin = current_origin
-                        with open(os.path.join(out_root, "best_skill.md"), "w") as f:
+                        with open(os.path.join(out_root, "best_skill.md"), "w", encoding="utf-8") as f:
                             f.write(best_skill)
                         _persist_runtime_state(global_step)
             except Exception as _e:  # noqa: BLE001
