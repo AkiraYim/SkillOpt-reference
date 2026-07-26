@@ -1,0 +1,32 @@
+model:
+  optimizer: deepseek-v4-flash
+  target: deepseek-v4-flash
+  optimizer_backend: openai_chat
+  target_backend: openai_chat
+  reasoning_effort: low
+
+demo:
+  seed: 42
+  max_rounds: 2
+  train_size: 16
+  val_size: 8
+  test_size: 8
+  target_workers: 16
+  parallel_stage_rollouts: true
+  reflect_minibatch_size: 4
+  merge_batch_size: 4
+  edit_budget: 3
+  analyst_workers: 4
+  failure_only: true
+  request_timeout_seconds: 60
+  target_transient_retries: 2
+  target_retry_backoff_seconds: 1.0
+  consecutive_parse_failure_limit: 3
+  max_model_calls: 200
+  output_root: outputs/meeting_actions_demo
+
+optimizer:
+  skill_update_mode: patch
+  use_slow_update: false
+  use_meta_skill: false
+  use_skill_aware_reflection: false

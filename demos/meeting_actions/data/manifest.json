@@ -1,0 +1,7 @@
+{
+  "dataset": "synthetic_meeting_action_selection_v1",
+  "language": "zh-CN",
+  "seed": 42,
+  "splits": {"train": 16, "val": 8, "test": 8},
+  "description": "无敏感信息的固定中文会议纪要真实待办筛选数据集"
+}

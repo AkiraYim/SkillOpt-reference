@@ -71,7 +71,7 @@ Issues = "https://github.com/microsoft/SkillOpt/issues"
 # skillopt*      = the research package
 # skillopt_sleep = the open-source Sleep tool (decoupled, zero research dep)
 # skillopt_webui = the Gradio dashboard (installed via the `webui` extra)
-include = ["skillopt", "skillopt.*", "skillopt_sleep", "skillopt_sleep.*", "skillopt_webui", "skillopt_webui.*", "scripts*"]
+include = ["skillopt", "skillopt.*", "skillopt_sleep", "skillopt_sleep.*", "skillopt_webui", "skillopt_webui.*", "scripts*", "demos", "demos.*"]
 
 [tool.ruff]
 line-length = 120
@@ -80,3 +80,8 @@ target-version = "py310"
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
 ignore = ["E501"]
+
+[tool.pytest.ini_options]
+markers = [
+    "real_api: explicitly enabled tests that consume the configured model API",
+]

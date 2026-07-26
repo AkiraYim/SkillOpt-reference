@@ -51,6 +51,10 @@ nav:
     - Add a New Benchmark: guide/new-benchmark.md
     - Local Environment Smoke Tests: guide/local-env-smoke.md
     - Add a New Model Backend: guide/new-backend.md
+    - Meeting Actions SkillOpt Demo: guide/meeting-actions-skillopt-demo.md
+    - Meeting Actions Demo Beginner Manual: guide/meeting-actions-skillopt-demo-user-manual.md
+    - SkillOpt Research Report: guide/SkillOpt调研汇报.md
+    - SkillOpt Meeting Presentation Script: guide/SkillOpt会议汇报逐步讲稿.md
   - Reference:
     - Configuration Reference: reference/config.md
     - CLI Reference: reference/cli.md
